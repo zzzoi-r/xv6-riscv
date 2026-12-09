@@ -82,8 +82,13 @@ usertrap(void)
     kexit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if (which_dev == 2)
+  if(which_dev == 2) {
+#ifdef SCHED_MLFQ
+    mlfq_clock_yield();
+#else
     yield();
+#endif
+  }
 
   prepare_return();
 
@@ -166,16 +171,26 @@ kerneltrap()
 void
 clockintr()
 {
-  if (cpuid() == 0) {
+#ifdef SCHED_MLFQ
+  uint cur_ticks = 0;
+  int do_mlfq = 0;
+#endif
+  if(cpuid() == 0){
     acquire(&tickslock);
     ticks++;
+#ifdef SCHED_MLFQ
+    cur_ticks = ticks;
+    do_mlfq = 1;
+#endif
     wakeup(&ticks);
     release(&tickslock);
+#ifdef SCHED_MLFQ
+    if(do_mlfq)
+      mlfq_tick(cur_ticks);
+#endif
   }
 
-  // ask for the next timer interrupt. this also clears
-  // the interrupt request. 1000000 is about a tenth
-  // of a second.
+  // ask for the next timer interrupt.
   w_stimecmp(r_time() + 1000000);
 }
 

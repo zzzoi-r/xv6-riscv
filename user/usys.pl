@@ -44,3 +44,4 @@ entry("pause");
 entry("uptime");
 entry("getprocs");
 entry("sync");
+entry("setsjf");

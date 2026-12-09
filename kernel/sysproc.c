@@ -120,3 +120,13 @@ sys_getprocs(void)
   argint(1, &max);
   return getprocs(addr, max);
 }
+uint64
+sys_setsjf(void)
+{
+  int pid, burst, conf;
+
+  argint(0, &pid);
+  argint(1, &burst);
+  argint(2, &conf);
+  return setsjf(pid, burst, conf);
+}
