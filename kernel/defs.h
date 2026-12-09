@@ -107,6 +107,8 @@ int             getprocs(uint64, int);
 int             setsjf(int, int, int);
 void            mlfq_tick(uint);
 void            mlfq_clock_yield(void);
+int             setnice(int, int);
+void            cfs_clock_yield(void);
 
 // swtch.S
 void            swtch(struct context*, struct context*);

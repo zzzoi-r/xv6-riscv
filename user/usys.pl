@@ -45,3 +45,4 @@ entry("uptime");
 entry("getprocs");
 entry("sync");
 entry("setsjf");
+entry("setnice");

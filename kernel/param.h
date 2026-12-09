@@ -14,3 +14,6 @@
 #define USERSTACK   1                 // user stack pages
 #define RR_QUANTUM       5
 #define AGING_THRESHOLD  800
+#define CFS_PERIOD       12
+#define CFS_MIN_GRAN     2
+#define CFS_SCALE        1000

@@ -35,6 +35,8 @@ struct spinlock wait_lock;
 extern uint ticks;
 
 static struct spinlock lcg_lock;
+
+#ifdef SCHED_MLFQ
 static uint64 lcg_seed = 123456789ULL;
 static int rr_last = 0;
 
@@ -48,6 +50,40 @@ lcg_rand(void)
   release(&lcg_lock);
   return r;
 }
+#endif
+
+static const int prio_to_weight[40] = {
+ /* -20 */ 88761, 71755, 56483, 46273, 36291,
+ /* -15 */ 29154, 23254, 18705, 14949, 11916,
+ /* -10 */  9548,  7620,  6100,  4904,  3906,
+ /*  -5 */  3121,  2501,  1991,  1586,  1277,
+ /*   0 */  1024,   820,   655,   526,   423,
+ /*   5 */   335,   272,   215,   172,   137,
+ /*  10 */   110,    87,    70,    56,    45,
+ /*  15 */    36,    29,    23,    18,    15,
+};
+
+#ifdef SCHED_CFS
+static uint64
+cfs_min_vruntime(void)
+{
+  struct proc *p;
+  uint64 min_vr = 0;
+  int has_any = 0;
+
+  for(p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if(p->state == RUNNABLE || p->state == RUNNING) {
+      if(!has_any || p->vruntime < min_vr) {
+        min_vr = p->vruntime;
+        has_any = 1;
+      }
+    }
+    release(&p->lock);
+  }
+  return min_vr;
+}
+#endif
 
 void
 proc_mapstacks(pagetable_t kpgtbl)
@@ -151,6 +187,10 @@ found:
   p->confidence = 50;
   p->quantum_ticks = 0;
   p->queue_enter_tick = ticks;
+  p->nice = 0;
+  p->weight = prio_to_weight[20];
+  p->vruntime = 0;
+  p->cfs_ticks = 0;
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
     freeproc(p);
@@ -325,7 +365,13 @@ kfork(void)
   np->parent = p;
   release(&wait_lock);
 
+  #ifdef SCHED_CFS
+  uint64 min_vr = cfs_min_vruntime();
+#endif
   acquire(&np->lock);
+#ifdef SCHED_CFS
+  np->vruntime = min_vr;
+#endif
   np->state = RUNNABLE;
   release(&np->lock);
 
@@ -583,6 +629,39 @@ scheduler(void)
       release(&selected->lock);
       found = 1;
     }
+#elif defined(SCHED_CFS)
+    int best_idx = -1;
+    uint64 best_vr = 0;
+    int best_pid = 0;
+
+    for(int i = 0; i < NPROC; i++) {
+      p = &proc[i];
+      acquire(&p->lock);
+      if(p->state == RUNNABLE) {
+        if(best_idx == -1 ||
+           p->vruntime < best_vr ||
+           (p->vruntime == best_vr && p->pid < best_pid)) {
+          best_idx = i;
+          best_vr = p->vruntime;
+          best_pid = p->pid;
+        }
+      }
+      release(&p->lock);
+    }
+
+    if(best_idx != -1) {
+      p = &proc[best_idx];
+      acquire(&p->lock);
+      if(p->state == RUNNABLE) {
+        p->state = RUNNING;
+        p->cfs_ticks = 0;
+        c->proc = p;
+        swtch(&c->context, &p->context);
+        c->proc = 0;
+      }
+      release(&p->lock);
+      found = 1;
+    }
 #else
     for(p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
@@ -711,23 +790,24 @@ void
 wakeup(void *chan)
 {
   struct proc *p;
+#ifdef SCHED_CFS
+  uint64 min_vr = cfs_min_vruntime();
+#endif
 
-  for (p = proc; p < &proc[NPROC]; p++) {
-    acquire(&p->lock);
-    if (p->chan == chan) {
-      // If the process is waiting for wakeups on this channel,
-      // signal that the wakeup happened by clearing p->chan.
-      p->chan = 0;
-
-      // If this waiting process has gotten so far as to actually
-      // go to sleep, also set it back to RUNNING.
-      if (p->state == SLEEPING) {
+  for(p = proc; p < &proc[NPROC]; p++) {
+    if(p != myproc()){
+      acquire(&p->lock);
+      if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
         p->wait_ticks = 0;
         p->queue_enter_tick = ticks;
+#ifdef SCHED_CFS
+        if(p->vruntime < min_vr)
+          p->vruntime = min_vr;
+#endif
       }
+      release(&p->lock);
     }
-    release(&p->lock);
   }
 }
 
@@ -834,7 +914,11 @@ procdump(void)
       state = states[p->state];
     else
       state = "???";
+#ifdef SCHED_CFS
+    printk("%d %s %s nice=%d vruntime=%d", p->pid, state, p->name, p->nice, (int)p->vruntime);
+#else
     printk("%d %s %s", p->pid, state, p->name);
+#endif
     printk("\n");
   }
 }
@@ -978,6 +1062,64 @@ mlfq_clock_yield(void)
     if(has_higher_prio_runnable(3))
       need_yield = 1;
   }
+
+  if(need_yield)
+    yield();
+}
+
+int
+setnice(int pid, int nice)
+{
+  struct proc *p;
+
+  if(pid <= 0 || nice < -20 || nice > 19)
+    return -1;
+
+  for(p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if(p->state != UNUSED && p->pid == pid) {
+      p->nice = nice;
+      p->weight = prio_to_weight[nice + 20];
+      release(&p->lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
+
+void
+cfs_clock_yield(void)
+{
+  struct proc *p = myproc();
+  if(p == 0)
+    return;
+
+  uint64 total_weight = 0;
+  struct proc *q;
+  for(q = proc; q < &proc[NPROC]; q++) {
+    acquire(&q->lock);
+    if(q->state == RUNNABLE || q->state == RUNNING)
+      total_weight += q->weight;
+    release(&q->lock);
+  }
+
+  acquire(&p->lock);
+  if(p->state != RUNNING) {
+    release(&p->lock);
+    return;
+  }
+
+  p->vruntime += (1024ULL * CFS_SCALE) / p->weight;
+  p->cfs_ticks++;
+
+  uint64 denom = total_weight > 0 ? total_weight : p->weight;
+  uint64 slice = (CFS_PERIOD * (uint64)p->weight) / denom;
+  if(slice < CFS_MIN_GRAN)
+    slice = CFS_MIN_GRAN;
+
+  int need_yield = (p->cfs_ticks >= (int)slice);
+  release(&p->lock);
 
   if(need_yield)
     yield();

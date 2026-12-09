@@ -107,4 +107,8 @@ struct proc {
   int burst_time;              // Estimated burst time for SJF (default 2)
   int confidence;              // Confidence 0..100 for SJF (default 50)
   int quantum_ticks;           // Ticks used in current quantum
+  int nice;                    // Nice value (-20 to 19, default 0)
+  int weight;                  // Scheduling weight based on nice (default 1024)
+  uint64 vruntime;             // Scaled virtual runtime (x CFS_SCALE)
+  int cfs_ticks;               // Ticks executed in current CFS slice
 };

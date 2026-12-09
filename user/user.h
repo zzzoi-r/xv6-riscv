@@ -26,6 +26,7 @@ int pause(int);
 int uptime(void);
 int getprocs(struct pinfo*, int);
 int setsjf(int, int, int);
+int setnice(int, int);
 int sync(void);
 
 // ulib.c

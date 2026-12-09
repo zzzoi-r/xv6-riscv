@@ -85,6 +85,8 @@ usertrap(void)
   if(which_dev == 2) {
 #ifdef SCHED_MLFQ
     mlfq_clock_yield();
+#elif defined(SCHED_CFS)
+    cfs_clock_yield();
 #else
     yield();
 #endif
@@ -159,8 +161,15 @@ kerneltrap()
   }
 
   // give up the CPU if this is a timer interrupt.
-  if (which_dev == 2 && myproc() != 0)
+  if(which_dev == 2 && myproc() != 0) {
+#ifdef SCHED_MLFQ
+    mlfq_clock_yield();
+#elif defined(SCHED_CFS)
+    cfs_clock_yield();
+#else
     yield();
+#endif
+  }
 
   // the yield() may have caused some traps to occur,
   // so restore trap registers for use by kernelvec.S's sepc instruction.
